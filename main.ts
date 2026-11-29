@@ -1,783 +1,130 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-
-// 3x3x3 Rubik's Cube 6-Axis Symmetry-Pruned Two-Phase Solver
-// Deterministic node-budgeted search (zero clock reads), zero external dependencies.
-
-const FACES = 'URFDLB';
-const N_TWIST = 2187;
-const N_FLIP = 2048;
-const N_SLICE = 495;
-const N_FS_SYM = 64430;
-const N_PERM8 = 40320;
-const N_SLICE2 = 24;
-
-const fi = (face: string, n: number) => 9 * FACES.indexOf(face) + n - 1;
-const CORNER_F = [
-  [fi('U', 9), fi('R', 1), fi('F', 3)], [fi('U', 7), fi('F', 1), fi('L', 3)],
-  [fi('U', 1), fi('L', 1), fi('B', 3)], [fi('U', 3), fi('B', 1), fi('R', 3)],
-  [fi('D', 3), fi('F', 9), fi('R', 7)], [fi('D', 1), fi('L', 9), fi('F', 7)],
-  [fi('D', 7), fi('B', 9), fi('L', 7)], [fi('D', 9), fi('R', 9), fi('B', 7)],
-];
-const EDGE_F = [
-  [fi('U', 6), fi('R', 2)], [fi('U', 8), fi('F', 2)], [fi('U', 4), fi('L', 2)], [fi('U', 2), fi('B', 2)],
-  [fi('D', 6), fi('R', 8)], [fi('D', 2), fi('F', 8)], [fi('D', 4), fi('L', 8)], [fi('D', 8), fi('B', 8)],
-  [fi('F', 6), fi('R', 4)], [fi('F', 4), fi('L', 6)], [fi('B', 6), fi('L', 4)], [fi('B', 4), fi('R', 6)],
-];
-const CORNER_C = ['URF', 'UFL', 'ULB', 'UBR', 'DFR', 'DLF', 'DBL', 'DRB'];
-const EDGE_C = ['UR', 'UF', 'UL', 'UB', 'DR', 'DF', 'DL', 'DB', 'FR', 'FL', 'BL', 'BR'];
-
-const BASIC_CP = [
-  [3, 0, 1, 2, 4, 5, 6, 7],
-  [4, 1, 2, 0, 7, 5, 6, 3],
-  [1, 5, 2, 3, 0, 4, 6, 7],
-  [0, 1, 2, 3, 5, 6, 7, 4],
-  [0, 2, 6, 3, 4, 1, 5, 7],
-  [0, 1, 3, 7, 4, 5, 2, 6],
-];
-const BASIC_CO = [
-  [0, 0, 0, 0, 0, 0, 0, 0],
-  [2, 0, 0, 1, 1, 0, 0, 2],
-  [1, 2, 0, 0, 2, 1, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 1, 2, 0, 0, 2, 1, 0],
-  [0, 0, 1, 2, 0, 0, 2, 1],
-];
-const BASIC_EP = [
-  [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11],
-  [8, 1, 2, 3, 11, 5, 6, 7, 4, 9, 10, 0],
-  [0, 9, 2, 3, 4, 8, 6, 7, 1, 5, 10, 11],
-  [0, 1, 2, 3, 5, 6, 7, 4, 8, 9, 10, 11],
-  [0, 1, 10, 3, 4, 5, 9, 7, 8, 2, 6, 11],
-  [0, 1, 2, 11, 4, 5, 6, 10, 8, 9, 3, 7],
-];
-const BASIC_EO = [
-  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1],
-];
-
-interface Cubie {
-  cp: Uint8Array;
-  co: Uint8Array;
-  ep: Uint8Array;
-  eo: Uint8Array;
-}
-
-function makeIdentity(): Cubie {
-  return {
-    cp: Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7]),
-    co: new Uint8Array(8),
-    ep: Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-    eo: new Uint8Array(12),
-  };
-}
-
-function mulCubie(a: Cubie, b: Cubie): Cubie {
-  const cp = new Uint8Array(8), co = new Uint8Array(8);
-  const ep = new Uint8Array(12), eo = new Uint8Array(12);
-  for (let i = 0; i < 8; i++) {
-    const f = b.cp[i];
-    cp[i] = a.cp[f];
-    co[i] = (a.co[f] + b.co[i]) % 3;
-  }
-  for (let i = 0; i < 12; i++) {
-    const f = b.ep[i];
-    ep[i] = a.ep[f];
-    eo[i] = (a.eo[f] ^ b.eo[i]) & 1;
-  }
-  return { cp, co, ep, eo };
-}
-
-function invCubie(c: Cubie): Cubie {
-  const cp = new Uint8Array(8), co = new Uint8Array(8);
-  const ep = new Uint8Array(12), eo = new Uint8Array(12);
-  for (let i = 0; i < 8; i++) { const p = c.cp[i]; cp[p] = i; co[p] = (3 - c.co[i]) % 3; }
-  for (let i = 0; i < 12; i++) { const p = c.ep[i]; ep[p] = i; eo[p] = c.eo[i]; }
-  return { cp, co, ep, eo };
-}
-
-function isSolved(c: Cubie): boolean {
-  for (let i = 0; i < 8; i++) if (c.cp[i] !== i || c.co[i] !== 0) return false;
-  for (let i = 0; i < 12; i++) if (c.ep[i] !== i || c.eo[i] !== 0) return false;
-  return true;
-}
-
-function toFacelets(c: Cubie): Uint8Array {
-  const out = new Uint8Array(54);
-  for (let f = 0; f < 6; f++) out[9 * f + 4] = f;
-  for (let i = 0; i < 8; i++) {
-    const cc = CORNER_C[c.cp[i]], o = c.co[i];
-    for (let n = 0; n < 3; n++) out[CORNER_F[i][(n + o) % 3]] = FACES.indexOf(cc[n]);
-  }
-  for (let i = 0; i < 12; i++) {
-    const ec = EDGE_C[c.ep[i]], o = c.eo[i];
-    for (let n = 0; n < 2; n++) out[EDGE_F[i][(n + o) % 2]] = FACES.indexOf(ec[n]);
-  }
-  return out;
-}
-
-function fromFaceletArr(arr: Uint8Array): Cubie {
-  const c = makeIdentity();
-  for (let i = 0; i < 8; i++) {
-    let ori = 0;
-    while (ori < 3 && arr[CORNER_F[i][ori]] !== 0 && arr[CORNER_F[i][ori]] !== 3) ori++;
-    const key = FACES[arr[CORNER_F[i][ori]]] + FACES[arr[CORNER_F[i][(ori + 1) % 3]]] + FACES[arr[CORNER_F[i][(ori + 2) % 3]]];
-    c.cp[i] = CORNER_C.indexOf(key);
-    c.co[i] = ori;
-  }
-  for (let i = 0; i < 12; i++) {
-    const a = FACES[arr[EDGE_F[i][0]]], b = FACES[arr[EDGE_F[i][1]]];
-    let j = EDGE_C.indexOf(a + b), o = 0;
-    if (j < 0) { j = EDGE_C.indexOf(b + a); o = 1; }
-    c.ep[i] = j;
-    c.eo[i] = o;
-  }
-  return c;
-}
-
-function fromFacelets(s: string): Cubie {
-  const arr = new Uint8Array(54);
-  for (let i = 0; i < 54; i++) arr[i] = FACES.indexOf(s[i]);
-  return fromFaceletArr(arr);
-}
-
-const MOVE_CUBIES: Cubie[] = [];
-for (let f = 0; f < 6; f++) {
-  const q: Cubie = {
-    cp: Uint8Array.from(BASIC_CP[f]), co: Uint8Array.from(BASIC_CO[f]),
-    ep: Uint8Array.from(BASIC_EP[f]), eo: Uint8Array.from(BASIC_EO[f]),
-  };
-  let cur = makeIdentity();
-  for (let p = 0; p < 3; p++) { cur = mulCubie(cur, q); MOVE_CUBIES.push(cur); }
-}
-
-function applyMoves(c: Cubie, moves: number[]): Cubie {
-  let cur = c;
-  for (let i = 0; i < moves.length; i++) cur = mulCubie(cur, MOVE_CUBIES[moves[i]]);
-  return cur;
-}
-
-function simplifyMoves(moves: number[]): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < moves.length; i++) {
-    const m = moves[i];
-    if (out.length > 0) {
-      const prev = out[out.length - 1];
-      const f1 = (prev / 3) | 0, f2 = (m / 3) | 0;
-      if (f1 === f2) {
-        const p = ((prev % 3) + 1 + (m % 3) + 1) % 4;
-        out.pop();
-        if (p !== 0) out.push(f1 * 3 + (p - 1));
-        continue;
-      }
-    }
-    out.push(m);
-  }
-  return out;
-}
-
-const moveName = (m: number) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
-const invMove = (m: number) => ((m / 3) | 0) * 3 + (2 - (m % 3));
-
-// ---------------------------------------------------------------------------
-// 3D Symmetry Oracle (16 D4h symmetries x 3 axis rotations = 48 symmetries)
-// ---------------------------------------------------------------------------
-
-const FACE_BASIS: Array<[number[], number[], number[]]> = [
-  [[0, 1, 0], [1, 0, 0], [0, 0, 1]],
-  [[1, 0, 0], [0, 0, -1], [0, -1, 0]],
-  [[0, 0, 1], [1, 0, 0], [0, -1, 0]],
-  [[0, -1, 0], [1, 0, 0], [0, 0, -1]],
-  [[-1, 0, 0], [0, 0, 1], [0, -1, 0]],
-  [[0, 0, -1], [-1, 0, 0], [0, -1, 0]],
-];
-
-type Vec3 = [number, number, number];
-type Mat3 = [Vec3, Vec3, Vec3];
-
-function matMul(A: Mat3, B: Mat3): Mat3 {
-  const R: Mat3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-  for (let i = 0; i < 3; i++)
-    for (let j = 0; j < 3; j++)
-      R[i][j] = A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j];
-  return R;
-}
-function matVec(M: Mat3, v: number[]): Vec3 {
-  return [
-    M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2],
-    M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2],
-    M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2],
-  ];
-}
-function matT(M: Mat3): Mat3 {
-  return [[M[0][0], M[1][0], M[2][0]], [M[0][1], M[1][1], M[2][1]], [M[0][2], M[1][2], M[2][2]]];
-}
-
-const MAT_I: Mat3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-const MAT_URF3: Mat3 = [[0, 1, 0], [0, 0, 1], [1, 0, 0]];
-const MAT_F2: Mat3 = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]];
-const MAT_U4: Mat3 = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]];
-const MAT_LR2: Mat3 = [[-1, 0, 0], [0, 1, 0], [0, 0, 1]];
-
-const FACELET_POS: Array<[Vec3, Vec3]> = [];
-const POS_MAP = new Map<string, number>();
-for (let f = 0; f < 6; f++) {
-  const [n, u, v] = FACE_BASIS[f];
-  for (let r = 0; r < 3; r++) {
-    for (let c = 0; c < 3; c++) {
-      const idx = f * 9 + r * 3 + c;
-      const dx = c - 1, dy = r - 1;
-      const p: Vec3 = [n[0] + u[0] * dx + v[0] * dy, n[1] + u[1] * dx + v[1] * dy, n[2] + u[2] * dx + v[2] * dy];
-      const nv: Vec3 = [n[0], n[1], n[2]];
-      FACELET_POS.push([nv, p]);
-      POS_MAP.set(`${nv[0]},${nv[1]},${nv[2]}|${p[0]},${p[1]},${p[2]}`, idx);
-    }
-  }
-}
-
-const SYM_MATS: Mat3[] = [];
-const ROT_MATS: Mat3[] = [MAT_I, MAT_URF3, matMul(MAT_URF3, MAT_URF3)];
-const D4H_MATS: Mat3[] = [];
+import{mkdirSync as M,readdirSync as D,readFileSync as R,writeFileSync as W}from'node:fs';
+import{join as J}from'node:path';
+const F='URFDLB',T=2187,H=2048,S=495,K=64430,P=40320,Z=24,U8=Uint8Array,U16=Uint16Array,U32=Uint32Array,I32=Int32Array;
+const u8=n=>new U8(n),u16=n=>new U16(n),u32=n=>new U32(n),i32=n=>new I32(n),mn=Math.min;
+const CF=[8,9,20,6,18,38,0,36,47,2,45,11,29,26,15,27,44,24,33,53,42,35,17,51],EF=[5,10,7,19,3,37,1,46,32,16,28,25,30,43,34,52,23,12,21,41,50,39,48,14];
+const CC='URF UFL ULB UBR DFR DLF DBL DRB'.split(' '),EC='UR UF UL UB DR DF DL DB FR FL BL BR'.split(' ');
+const hx=s=>s.split(' ').map(r=>[...r].map(c=>parseInt(c,16)));
+const BCP=hx('30124567 41207563 15230467 01235674 02634157 01374526'),BCO=hx('00000000 20011002 12002100 00000000 01200210 00120021');
+const BEP=hx('3012456789ab 8123b56749a0 0923486715ab 0123567489ab 01a34597826b 012b456a8937'),BEO=hx('000000000000 000000000000 010001001100 000000000000 000000000000 000100010011');
+const mk=()=>[U8.from([0,1,2,3,4,5,6,7]),u8(8),U8.from([0,1,2,3,4,5,6,7,8,9,10,11]),u8(12)];
+const ml=(a,b)=>{let p=u8(8),o=u8(8),e=u8(12),f=u8(12),i=0,x;for(;i<8;i++)x=b[0][i],p[i]=a[0][x],o[i]=(a[1][x]+b[1][i])%3;for(i=0;i<12;i++)x=b[2][i],e[i]=a[2][x],f[i]=(a[3][x]^b[3][i])&1;return[p,o,e,f]};
+const ivC=c=>{let p=u8(8),o=u8(8),e=u8(12),f=u8(12),i=0,x;for(;i<8;i++)x=c[0][i],p[x]=i,o[x]=(3-c[1][i])%3;for(i=0;i<12;i++)x=c[2][i],e[x]=i,f[x]=c[3][i];return[p,o,e,f]};
+const iS=c=>{for(let i=0;i<8;i++)if(c[0][i]-i||c[1][i])return 0;for(let i=0;i<12;i++)if(c[2][i]-i||c[3][i])return 0;return 1};
+const tF=c=>{let o=u8(54),i=0,n;for(;i<6;i++)o[9*i+4]=i;for(i=0;i<8;i++)for(n=0;n<3;n++)o[CF[i*3+(n+c[1][i])%3]]=F.indexOf(CC[c[0][i]][n]);for(i=0;i<12;i++)for(n=0;n<2;n++)o[EF[i*2+(n+c[3][i])%2]]=F.indexOf(EC[c[2][i]][n]);return o};
+const fA=a=>{let c=mk(),i=0,o,j;for(;i<8;i++){for(o=0;o<3&&a[CF[i*3+o]]&&a[CF[i*3+o]]-3;o++);c[0][i]=CC.indexOf(F[a[CF[i*3+o]]]+F[a[CF[i*3+(o+1)%3]]]+F[a[CF[i*3+(o+2)%3]]]);c[1][i]=o}for(i=0;i<12;i++){let x=F[a[EF[i*2]]],y=F[a[EF[i*2+1]]];j=EC.indexOf(x+y);o=0;if(j<0)j=EC.indexOf(y+x),o=1;c[2][i]=j;c[3][i]=o}return c};
+const fF=s=>{let a=u8(54),i=0;for(;i<54;i++)a[i]=F.indexOf(s[i]);return fA(a)};
+const MC=[];for(let f=0;f<6;f++){let q=[U8.from(BCP[f]),U8.from(BCO[f]),U8.from(BEP[f]),U8.from(BEO[f])],u=mk(),p=0;for(;p<3;p++)MC.push(u=ml(u,q))}
+const aM=(c,m)=>{for(let x of m)c=ml(c,MC[x]);return c};
+const smp=ms=>{let o=[],m,p,a,b,w;for(m of ms){if(o.length){p=o.at(-1);a=p/3|0;b=m/3|0;if(a==b){w=(p%3+m%3+2)%4;o.pop();if(w)o.push(a*3+w-1);continue}}o.push(m)}return o};
+const mN=m=>F[m/3|0]+['','2',"'"][m%3],iM=m=>(m/3|0)*3+2-m%3;
+const FB=[[[0,1,0],[1,0,0],[0,0,1]],[[1,0,0],[0,0,-1],[0,-1,0]],[[0,0,1],[1,0,0],[0,-1,0]],[[0,-1,0],[1,0,0],[0,0,-1]],[[-1,0,0],[0,0,1],[0,-1,0]],[[0,0,-1],[-1,0,0],[0,-1,0]]];
+const mm=(A,B)=>A.map(r=>[0,1,2].map(j=>r[0]*B[0][j]+r[1]*B[1][j]+r[2]*B[2][j])),mv=(A,v)=>A.map(r=>r[0]*v[0]+r[1]*v[1]+r[2]*v[2]),mt=A=>[0,1,2].map(i=>[A[0][i],A[1][i],A[2][i]]);
+const MI=[[1,0,0],[0,1,0],[0,0,1]],U3=[[0,1,0],[0,0,1],[1,0,0]],F2=[[-1,0,0],[0,-1,0],[0,0,1]],U4=[[0,0,1],[0,1,0],[-1,0,0]],LR=[[-1,0,0],[0,1,0],[0,0,1]];
+const FP=[],PM=new Map(),D4=[],SM=[],RM=[MI,U3,mm(U3,U3)],SFP=[],SCM=[];
+for(let f=0;f<6;f++){let[n,u,v]=FB[f],r=0,c;for(;r<3;r++)for(c=0;c<3;c++){let p=[0,1,2].map(k=>n[k]+u[k]*(c-1)+v[k]*(r-1));FP.push([n,p]);PM.set(n+'|'+p,f*9+r*3+c)}}
+for(let a=0,x=MI;a<2;a++,x=mm(x,F2))for(let b=0,y=MI;b<4;b++,y=mm(y,U4))for(let c=0,z=MI;c<2;c++,z=mm(z,LR))D4.push(mm(mm(x,y),z));
+for(let r of RM)for(let d of D4)SM.push(mm(r,d));
+for(let s=0;s<48;s++){let A=SM[s],At=mt(A),p=u8(54),m=u8(6),i=0,f,g;for(;i<54;i++)p[i]=PM.get(mv(At,FP[i][0])+'|'+mv(At,FP[i][1]));for(f=0;f<6;f++){let n=mv(A,FB[f][0]);for(g=0;g<6;g++)if(FB[g][0]+''==n+''){m[f]=g;break}}SFP.push(p);SCM.push(m)}
+const cj=(c,s)=>{let x=tF(c),y=u8(54),p=SFP[s],m=SCM[s],i=0;for(;i<54;i++)y[i]=m[x[p[i]]];return fA(y)};
+const SMU=u8(256),SIV=u8(16),SMV=u8(864);
+for(let b=0;b<16;b++){let v=mt(D4[b])+'';for(let k=0;k<16;k++)if(D4[k]+''==v)SIV[b]=k;for(let a=0;a<16;a++){let q=mm(D4[b],D4[a])+'';for(let k=0;k<16;k++)if(D4[k]+''==q){SMU[b*16+a]=k;break}}}
+for(let s=0;s<48;s++)for(let m=0;m<18;m++){let c=cj(MC[m],s)+'' ;for(let k=0;k<18;k++)if(MC[k]+''==c){SMV[s*18+m]=k;break}}
+const CN=Array.from({length:13},()=>Array(13).fill(0));for(let n=0;n<13;n++){CN[n][0]=1;for(let k=1;k<=n;k++)CN[n][k]=CN[n-1][k-1]+CN[n-1][k]}
+const gT=c=>{let v=0,i=0;for(;i<7;i++)v=v*3+c[1][i];return v},sT=(c,t)=>{let p=0,i=6,o;for(;i>=0;i--)o=t%3,t=t/3|0,c[1][i]=o,p+=o;c[1][7]=(3-p%3)%3};
+const gF=c=>{let v=0,i=0;for(;i<11;i++)v=v<<1|c[3][i];return v},sF=(c,f)=>{let p=0,i=10,o;for(;i>=0;i--)o=f&1,f>>=1,c[3][i]=o,p^=o;c[3][11]=p};
+const gS=c=>{let x=0,k=4,i=11;for(;i>=0&&k;i--)c[2][i]>=8?k--:x+=CN[i][k-1];return x},sS=(c,x)=>{let k=4,m=8,u=0,i=11;for(;i>=0;i--)k&&x<CN[i][k-1]?(c[2][i]=m++,k--):(k&&(x-=CN[i][k-1]),c[2][i]=u++)};
+const FA=[1,1,2,6,24,120,720,5040],gP=(a,o,n)=>{let x=0,i=0,j,c,v;for(;i<n-1;i++){for(c=0,v=a[o+i],j=i+1;j<n;j++)if(a[o+j]<v)c++;x=(x+c)*(n-1-i)}return x};
+const sP=(a,o,n,b,x)=>{let p=[0,1,2,3,4,5,6,7],i=0,f,q;for(;i<n;i++)f=FA[n-1-i],q=x/f|0,x%=f,a[o+i]=b+p.splice(q,1)[0]};
+const M2=[0,1,2,4,7,9,10,11,13,16],Q12=[0,2,3,5,6,8,9,11,12,14,15,17],IP2=u8(18),N1=[],N2=[];
+for(let m of M2)IP2[m]=1;
+for(let l=0;l<7;l++){let a=[],b=[];for(let f=0;f<6;f++)if(l==6||f!=l&&f!=l-3)a.push(f*3,f*3+1,f*3+2);for(let j=0;j<10;j++){let f=M2[j]/3|0;if(l==6||f!=l&&f!=l-3)b.push(j)}N1.push(U8.from(a));N2.push(U8.from(b))}
+const TM=u16(T*18),FM=u16(H*18),SLM=u16(S*18),TC=u16(T*16),FLC=u16(H*16),SLC=u16(S*16),TMC=u16(16*T*18);
+const R2=u32(S*H).fill(0xffffffff),S2=u32(K),SS=u16(K),FS=u32(K*18),FT=u8(K*T).fill(10);
+const CM=u16(P*10),EM=u16(P*10),S2M=u8(Z*10),CP=u8(P*Z).fill(255),EP=u8(P*Z).fill(255),MCF=u8(144),MEF=u8(216);
+for(let m=0;m<18;m++)MCF.set(MC[m][0],m*8),MEF.set(MC[m][2],m*12);
 {
-  let mF2 = MAT_I;
-  for (let a = 0; a < 2; a++) {
-    let mU4 = MAT_I;
-    for (let b = 0; b < 4; b++) {
-      let mLR = MAT_I;
-      for (let c = 0; c < 2; c++) { D4H_MATS.push(matMul(matMul(mF2, mU4), mLR)); mLR = matMul(mLR, MAT_LR2); }
-      mU4 = matMul(mU4, MAT_U4);
-    }
-    mF2 = matMul(mF2, MAT_F2);
-  }
+let c1=mk(),c2=mk(),c3=mk(),um=u16(S),i,m,s,k,sl,fl,cc=0,cl,d,tw;
+for(i=0;i<T;i++){sT(c1,i);for(m=0;m<18;m++)TM[i*18+m]=gT(ml(c1,MC[m]));for(s=0;s<16;s++)TC[i*16+s]=gT(cj(c1,s))}
+for(s=0;s<16;s++)for(i=0;i<T;i++)for(m=0;m<18;m++)TMC[(s*T+i)*18+m]=TC[TM[i*18+m]*16+s];
+for(i=0;i<H;i++){sF(c2,i);for(m=0;m<18;m++)FM[i*18+m]=gF(ml(c2,MC[m]));for(s=0;s<16;s++)FLC[i*16+s]=gF(cj(c2,s))}
+for(i=0;i<S;i++){sS(c3,i);for(k=0,m=0;m<11;m++)k=k<<1|(c3[2][m]>=8)^(m>=8);um[i]=k;for(m=0;m<18;m++)SLM[i*18+m]=gS(ml(c3,MC[m]));for(s=0;s<16;s++)SLC[i*16+s]=gS(cj(c3,s))}
+for(sl=0;sl<S;sl++)for(fl=0;fl<H;fl++){let rw=sl<<11|fl;if(R2[rw]!=0xffffffff)continue;cl=cc++;S2[cl]=rw;let ss=0;for(s=0;s<16;s++){let s2=SLC[sl*16+s],f2=FLC[fl*16+s]^(s>>1&1?um[s2]:0),r2=s2<<11|f2;if(r2==rw)ss|=1<<s;if(R2[r2]==0xffffffff)R2[r2]=cl<<4|SIV[s]}SS[cl]=ss}
+for(cl=0;cl<K;cl++){let rw=S2[cl],sB=(rw>>>11)*18,fB=(rw&2047)*18,b=cl*18;for(m=0;m<18;m++)FS[b+m]=R2[SLM[sB+m]<<11|FM[fB+m]]}
+FT[0]=0;let q=i32(1),qL=1,nq=i32(9e5);
+for(d=0;d<7;d++){let nd=d+1,nL=0;for(i=0;i<qL;i++){let ix=q[i],fB=(cl=ix/T|0)*18;tw=ix-cl*T;for(m=0;m<18;m++){let p=FS[fB+m],x=p>>>4,t2=TMC[((p&15)*T+tw)*18+m],cB=x*T,ni=cB+t2;if(FT[ni]==10){FT[ni]=nd;if(d<6)nq[nL++]=ni;let ss=SS[x];if(ss-1)for(k=1;k<16;k++)if(ss&1<<k){let si=cB+TC[t2*16+k];if(FT[si]==10){FT[si]=nd;if(d<6)nq[nL++]=si}}}}}if(d<6)q=nq.slice(0,nL),qL=nL}
+let nC=i32(18),nS=i32(18),nR=i32(18);
+for(d=7;d<9;d++){let nd=d+1;for(cl=0;cl<K;cl++){let fB=cl*18,rB=cl*T;for(m=0;m<18;m++){let p=FS[fB+m];nR[m]=p>>>4;nC[m]=nR[m]*T;nS[m]=p&15}for(tw=0;tw<T;tw++)if(FT[rB+tw]==d)for(m=0;m<18;m++){let t2=TMC[(nS[m]*T+tw)*18+m],ni=nC[m]+t2;if(FT[ni]==10){FT[ni]=nd;let ss=SS[nR[m]];if(ss-1)for(k=1;k<16;k++)if(ss&1<<k){let si=nC[m]+TC[t2*16+k];if(FT[si]==10)FT[si]=nd}}}}}
+let tm=mk(),o8=u8(8),o4=u8(4),j,t;
+for(i=0;i<P;i++){sP(tm[0],0,8,0,i);for(j=0;j<10;j++){let mc=MC[M2[j]][0];for(t=0;t<8;t++)o8[t]=tm[0][mc[t]];CM[i*10+j]=gP(o8,0,8)}sP(tm[2],0,8,0,i);for(j=0;j<10;j++){let me=MC[M2[j]][2];for(t=0;t<8;t++)o8[t]=tm[2][me[t]];EM[i*10+j]=gP(o8,0,8)}}
+for(i=0;i<Z;i++){sP(tm[2],8,4,8,i);for(j=0;j<10;j++){let me=MC[M2[j]][2];for(t=0;t<4;t++)o4[t]=tm[2][me[8+t]];S2M[i*10+j]=gP(o4,0,4)}}
+let bP=(pr,pm)=>{let qu=i32(P*Z),hd=0,tl=1;pr[0]=0;while(hd<tl){let cu=qu[hd++],d=pr[cu]+1,pe=cu/Z|0,s2=cu-pe*Z,pB=pe*10,sB=s2*10;for(j=0;j<10;j++){let nx=pm[pB+j]*Z+S2M[sB+j];if(pr[nx]==255)pr[nx]=d,qu[tl++]=nx}}};
+bP(CP,CM);bP(EP,EM);
 }
-for (let r = 0; r < 3; r++) for (let d = 0; d < 16; d++) SYM_MATS.push(matMul(ROT_MATS[r], D4H_MATS[d]));
-
-const SYM_FPERM: Uint8Array[] = [];
-const SYM_CMAP: Uint8Array[] = [];
-for (let s = 0; s < 48; s++) {
-  const M = SYM_MATS[s], Mt = matT(M);
-  const fperm = new Uint8Array(54);
-  for (let i = 0; i < 54; i++) {
-    const [n, p] = FACELET_POS[i];
-    const n2 = matVec(Mt, n), p2 = matVec(Mt, p);
-    fperm[i] = POS_MAP.get(`${n2[0]},${n2[1]},${n2[2]}|${p2[0]},${p2[1]},${p2[2]}`)!;
-  }
-  const cmap = new Uint8Array(6);
-  for (let f = 0; f < 6; f++) {
-    const n2 = matVec(M, FACE_BASIS[f][0]);
-    for (let g = 0; g < 6; g++) {
-      const gn = FACE_BASIS[g][0];
-      if (gn[0] === n2[0] && gn[1] === n2[1] && gn[2] === n2[2]) { cmap[f] = g; break; }
-    }
-  }
-  SYM_FPERM.push(fperm);
-  SYM_CMAP.push(cmap);
+const mkV=(c,r,i,q=-1)=>{let p=R2[gS(c)<<11|gF(c)],k=p>>>4,s=p&15,t=TC[gT(c)*16+s];return[c,k,s,t,r,i,q,FT[k*T+t]]};
+const unm=(ms,r,iv)=>{let ir=r==0?0:r==1?32:16,n=ms.length,o=Array(n),i=0;for(;i<n;i++)o[i]=iv?iM(SMV[ir*18+ms[n-1-i]]):SMV[ir*18+ms[i]];return o};
+const R1=SMV.subarray(288,306),R2M=SMV.subarray(576,594),PA=new Int8Array(32),CA=u8(8),CB=u8(8),EA=u8(12),EB=u8(12);
+let sN=0,sC=0,sS2=0,p2N=0,p2C=0,p2S=0;
+function p2(d,tg,cp,ep,s2,ls){
+if(++p2N>p2C){p2S=1;return 0}
+if(CP[cp*Z+s2]>tg||EP[ep*Z+s2]>tg)return 0;
+if(!tg)return 1;
+let nx=N2[ls],cB=cp*10,eB=ep*10,sB=s2*10,k=0,j,m;
+for(;k<nx.length;k++){j=nx[k];m=M2[j];PA[d]=m;if(p2(d+1,tg-1,CM[cB+j],EM[eB+j],S2M[sB+j],m/3|0))return 1;if(p2S)return 0}
+return 0;
 }
-
-function conjCube(c: Cubie, s: number): Cubie {
-  const src = toFacelets(c), dst = new Uint8Array(54);
-  const fp = SYM_FPERM[s], cm = SYM_CMAP[s];
-  for (let i = 0; i < 54; i++) dst[i] = cm[src[fp[i]]];
-  return fromFaceletArr(dst);
+function eP2(J,v,d1,mC){
+let ex=v[6]>=0?1:0,mD=mn(mC,J.l-1-ex-d1);if(mD<0)return;
+let cA=CA,cB=CB,eA=EA,eB=EB,i=0,t,m,oC,oE,x;cA.set(v[0][0]);eA.set(v[0][2]);
+for(;i<d1;i++){m=PA[i];oC=m*8;oE=m*12;for(t=0;t<8;t++)cB[t]=cA[MCF[oC+t]];for(t=0;t<12;t++)eB[t]=eA[MEF[oE+t]];x=cA;cA=cB;cB=x;x=eA;eA=eB;eB=x}
+let s2=gP(eA,8,4),cp=gP(cA,0,8),hC=CP[cp*Z+s2];if(hC>mD)return;
+let ep=gP(eA,0,8),hE=EP[ep*Z+s2];if(hE>mD)return;
+let d2=hC>hE?hC:hE,ls=d1?PA[d1-1]/3|0:6;
+p2N=0;p2C=J.l>22?6e4:mD<8?1500:2500;p2S=0;
+for(;d2<=mD&&!p2S;d2++)if(p2(d1,d2,cp,ep,s2,ls)){let rw=[...PA.subarray(0,d1+d2)];if(ex)rw.push(v[6]);let mp=smp(unm(rw,v[4],v[5]));if(mp.length<J.l&&iS(aM(J.c,mp)))J.b=mp,J.l=mp.length;break}
+sN+=p2N;
 }
-
-const SYM_MULT = new Uint8Array(256);
-const SYM_INV = new Uint8Array(16);
-const matEq = (A: Mat3, B: Mat3) => {
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) if (A[i][j] !== B[i][j]) return false;
-  return true;
-};
-for (let s2 = 0; s2 < 16; s2++) {
-  const invM = matT(D4H_MATS[s2]);
-  for (let k = 0; k < 16; k++) if (matEq(D4H_MATS[k], invM)) SYM_INV[s2] = k;
-  for (let s1 = 0; s1 < 16; s1++) {
-    const prod = matMul(D4H_MATS[s2], D4H_MATS[s1]);
-    for (let k = 0; k < 16; k++) if (matEq(D4H_MATS[k], prod)) { SYM_MULT[s2 * 16 + s1] = k; break; }
-  }
+function p1F(J,v,d,tg,cl,sy,tw,ls,mC){
+if(++sN>sC){sS2=1;return}
+if(!tg){if(!cl&&!tw&&(!d||!IP2[PA[d-1]]))eP2(J,v,d,mC);return}
+let nx=N1[ls],fB=cl*18,sB=sy*18,rm=tg-1,ex=v[6]>=0?1:0,k=0;
+for(;k<nx.length;k++){let m=nx[k],mp=SMV[sB+m],p=FS[fB+mp],c2=p>>>4,st=p&15,t2=TMC[(st*T+tw)*18+mp];if(FT[c2*T+t2]>rm)continue;PA[d]=m;p1F(J,v,d+1,rm,c2,SMU[st*16+sy],t2,m/3|0,mC);if(sS2||d+1+ex>=J.l)return}
 }
-
-const SYM_MOVE = new Uint8Array(48 * 18);
-for (let s = 0; s < 48; s++) {
-  for (let m = 0; m < 18; m++) {
-    const cm = conjCube(MOVE_CUBIES[m], s);
-    for (let k = 0; k < 18; k++) {
-      const ref = MOVE_CUBIES[k];
-      let ok = true;
-      for (let i = 0; i < 8 && ok; i++) if (cm.cp[i] !== ref.cp[i] || cm.co[i] !== ref.co[i]) ok = false;
-      for (let i = 0; i < 12 && ok; i++) if (cm.ep[i] !== ref.ep[i] || cm.eo[i] !== ref.eo[i]) ok = false;
-      if (ok) { SYM_MOVE[s * 18 + m] = k; break; }
-    }
-  }
+function p13(J,v0,d,r1,tg,sb,c0,s0,t0,c1,s1,t1,c2,s2,t2,ls){
+if(++sN>sC||J.l<=sb){sS2=1;return}
+if(!r1){if(!c0&&!t0&&(!d||d==tg||!IP2[PA[d-1]]))eP2(J,v0,d,tg-d);return}
+let n1=r1-1,nT=tg-d-1;if(nT<n1)return;
+let ck=nT<10,nx=N1[ls],c0B=c0*18,s0B=s0*18,c1B=c1*18,s1B=s1*18,c2B=c2*18,s2B=s2*18,k=0;
+for(;k<nx.length;k++){let m=nx[k],m0=SMV[s0B+m],p0=FS[c0B+m0],nc0=p0>>>4,st0=p0&15,nt0=TMC[(st0*T+t0)*18+m0];if(FT[nc0*T+nt0]>n1)continue;let m1=SMV[s1B+R1[m]],p1=FS[c1B+m1],nc1=p1>>>4,st1=p1&15,nt1=TMC[(st1*T+t1)*18+m1];if(ck&&FT[nc1*T+nt1]>nT)continue;let m2=SMV[s2B+R2M[m]],p2x=FS[c2B+m2],nc2=p2x>>>4,st2=p2x&15,nt2=TMC[(st2*T+t2)*18+m2];if(ck&&FT[nc2*T+nt2]>nT)continue;PA[d]=m;p13(J,v0,d+1,n1,tg,sb,nc0,SMU[st0*16+s0],nt0,nc1,SMU[st1*16+s1],nt1,nc2,SMU[st2*16+s2],nt2,m/3|0);if(sS2||J.l<=sb)return}
 }
-
-// ---------------------------------------------------------------------------
-// Coordinates & Tables
-// ---------------------------------------------------------------------------
-
-const CNK: number[][] = Array.from({ length: 13 }, () => new Array(13).fill(0));
-for (let n = 0; n <= 12; n++) {
-  CNK[n][0] = 1;
-  for (let k = 1; k <= n; k++) CNK[n][k] = CNK[n - 1][k - 1] + CNK[n - 1][k];
+function sA(J){
+if(iS(J.c)){J.b=[];J.l=0;return}
+let ci=ivC(J.c),bc=[[J.c,0,0],[cj(J.c,16),1,0],[cj(J.c,32),2,0],[ci,0,1],[cj(ci,16),1,1],[cj(ci,32),2,1]],d1,vi,qi,qt=[];
+J.v=bc.map(([c,r,i])=>mkV(c,r,i));
+for(d1=0;d1<13&&J.l>22;d1++)for(vi=0;vi<6&&J.l>22;vi++){let v=J.v[vi];if(v[7]<=d1)sN=0,sC=12e4,sS2=0,p1F(J,v,0,d1,v[1],v[2],v[3],6,14)}
+for(let[c,iv]of[[J.c,0],[ci,1]])for(let q of Q12){let qc=ml(MC[q],c),qf=q/3|0,vs=[mkV(qc,0,iv,q),mkV(cj(qc,16),1,iv,SMV[288+q]),mkV(cj(qc,32),2,iv,SMV[576+q])];for(let r=0;r<3;r++)if(qf%3-r)qt.push([vs[r],vs[(r+1)%3],vs[(r+2)%3]])}
+J.q=qt.sort((a,b)=>a[0][7]-b[0][7]);
+let bC=[3e3,3e3,3e3,3e3,3e3,3e3,1e4,4e4,1e5,2e5,28e4,32e4,24e4],qC=[2e3,2e3,2e3,2e3,2e3,2e3,6e3,14e3,32e3,65e3,85e3,75e3,0];
+for(d1=0;d1<13&&J.l>14;d1++){
+let k=J.l>17?1:J.l==17?.6:.28,bc1=bC[d1]*k|0,mB=mn(10,J.l-1-d1),qc1=qC[d1]*k|0,mQ=mn(9,J.l-2-d1);
+if(mB>=0&&bc1)for(vi=0;vi<6&&J.l>14;vi++){let v=J.v[vi];if(v[7]<=d1)sN=0,sC=bc1,sS2=0,p1F(J,v,0,d1,v[1],v[2],v[3],6,mB)}
+if(mQ>=0&&qc1)for(qi=0;qi<qt.length&&J.l>14;qi++){let v=qt[qi][0];if(v[7]>d1)break;sN=0;sC=qc1;sS2=0;p1F(J,v,0,d1,v[1],v[2],v[3],6,mQ)}
 }
-
-function getTwist(c: Cubie): number { let v = 0; for (let i = 0; i < 7; i++) v = v * 3 + c.co[i]; return v; }
-function setTwist(c: Cubie, t: number): void {
-  let p = 0;
-  for (let i = 6; i >= 0; i--) { const o = t % 3; t = (t / 3) | 0; c.co[i] = o; p += o; }
-  c.co[7] = (3 - (p % 3)) % 3;
 }
-function getFlip(c: Cubie): number { let v = 0; for (let i = 0; i < 11; i++) v = (v << 1) | c.eo[i]; return v; }
-function setFlip(c: Cubie, fl: number): void {
-  let p = 0;
-  for (let i = 10; i >= 0; i--) { const o = fl & 1; fl >>= 1; c.eo[i] = o; p ^= o; }
-  c.eo[11] = p;
+function sB(J,md,tg,ds,vC,mJ){
+let sp=0,d1,vi,qi;
+for(d1 of ds){if(J.l<=tg||sp>=mJ)break;
+if(!md){for(vi=0;vi<(d1==tg?1:6)&&J.l>tg&&sp<mJ;vi++){let bs=vi<3?0:3,r=vi%3,a=J.v[bs+r],b=J.v[bs+(r+1)%3],c=J.v[bs+(r+2)%3];if(a[7]>d1)continue;sN=0;sC=mn(vC,mJ-sp);sS2=0;p13(J,a,0,d1,tg,tg,a[1],a[2],a[3],b[1],b[2],b[3],c[1],c[2],c[3],6);sp+=sN}}
+else{for(qi=0;qi<J.q.length&&J.l>tg&&sp<mJ;qi++){let[a,b,c]=J.q[qi];if(a[7]>d1)break;sN=0;sC=mn(vC,mJ-sp);sS2=0;p13(J,a,0,d1,tg-1,tg,a[1],a[2],a[3],b[1],b[2],b[3],c[1],c[2],c[3],6);sp+=sN}}
 }
-function getSlice(c: Cubie): number {
-  let idx = 0, k = 4;
-  for (let i = 11; i >= 0 && k > 0; i--) { if (c.ep[i] >= 8) k--; else idx += CNK[i][k - 1]; }
-  return idx;
+return sp;
 }
-function setSlice(c: Cubie, idx: number): void {
-  let k = 4, eMid = 8, eUd = 0;
-  for (let i = 11; i >= 0; i--) {
-    if (k > 0 && idx < CNK[i][k - 1]) { c.ep[i] = eMid++; k--; }
-    else { if (k > 0) idx -= CNK[i][k - 1]; c.ep[i] = eUd++; }
-  }
+const I=process.env.MAKEFUN_INPUT_DIR??'/input',O=process.env.MAKEFUN_OUTPUT_DIR??'/output';
+const jobs=D(I).sort().map((id,ix)=>({id,ix,c:fF(R(J(I,id,'cube.txt'),'utf8').trim()),v:[],q:[],b:[],l:23}));
+for(let j of jobs)sA(j);
+let pool=36e6;
+for(let[m,tg,mb,ds,vc,mj]of[[0,18,19,[13],35e4,18e5],[1,18,19,[12],6e4,16e5],[0,18,19,[14],45e4,22e5],[0,17,18,[13],4e5,2e6],[1,17,18,[12],6e4,16e5],[0,17,18,[14],55e4,28e5],[1,17,18,[13],1e5,26e5],[1,18,19,[13],12e4,3e6],[0,18,19,[14,15],1e6,45e5],[0,17,18,[15],16e5,75e5],[0,17,18,[16,17],12e5,6e6],[0,16,17,[13,14,15],6e5,35e5],[1,16,17,[12,13],1e5,25e5],[0,15,16,[13,14,15],4e5,25e5]]){
+if(pool<=0)break;
+for(let j of jobs.filter(x=>x.l>=mb).sort((a,b)=>b.l-a.l||a.ix-b.ix))if(pool>0&&j.l>tg)pool-=sB(j,m,tg,ds,vc,mn(mj,pool));
 }
-
-const FACT = [1, 1, 2, 6, 24, 120, 720, 5040, 40320];
-function getPerm8(arr: Uint8Array): number {
-  let idx = 0;
-  for (let i = 0; i < 7; i++) {
-    let cnt = 0; const v = arr[i];
-    for (let j = i + 1; j < 8; j++) if (arr[j] < v) cnt++;
-    idx = (idx + cnt) * (7 - i);
-  }
-  return idx;
-}
-function getPerm4(arr: Uint8Array, off: number): number {
-  let idx = 0;
-  for (let i = 0; i < 3; i++) {
-    let cnt = 0; const v = arr[off + i];
-    for (let j = i + 1; j < 4; j++) if (arr[off + j] < v) cnt++;
-    idx = (idx + cnt) * (3 - i);
-  }
-  return idx;
-}
-function setPerm(arr: Uint8Array, off: number, len: number, baseVal: number, idx: number): void {
-  const pool = [0, 1, 2, 3, 4, 5, 6, 7];
-  for (let i = 0; i < len; i++) {
-    const f = FACT[len - 1 - i];
-    const q = (idx / f) | 0;
-    idx %= f;
-    arr[off + i] = baseVal + pool[q];
-    pool.splice(q, 1);
-  }
-}
-
-const MOVES2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
-const IS_P2_MOVE = new Uint8Array(18);
-for (const m of MOVES2) IS_P2_MOVE[m] = 1;
-
-const NEXT1: Uint8Array[] = [];
-const NEXT2: Uint8Array[] = [];
-for (let last = 0; last <= 6; last++) {
-  const a1: number[] = [];
-  for (let f = 0; f < 6; f++) if (last === 6 || (f !== last && f !== last - 3)) a1.push(f * 3, f * 3 + 1, f * 3 + 2);
-  NEXT1.push(Uint8Array.from(a1));
-  const a2: number[] = [];
-  for (let j = 0; j < 10; j++) {
-    const f = (MOVES2[j] / 3) | 0;
-    if (last === 6 || (f !== last && f !== last - 3)) a2.push(j);
-  }
-  NEXT2.push(Uint8Array.from(a2));
-}
-
-const TWIST_MOVE = new Uint16Array(N_TWIST * 18);
-const FLIP_MOVE = new Uint16Array(N_FLIP * 18);
-const SLICE_MOVE = new Uint16Array(N_SLICE * 18);
-const TWIST_CONJ = new Uint16Array(N_TWIST * 16);
-const FLIP_CONJ = new Uint16Array(N_FLIP * 16);
-const SLICE_CONJ = new Uint16Array(N_SLICE * 16);
-const TWIST_MC = new Uint16Array(16 * N_TWIST * 18);
-
-const RAW_TO_SYM = new Uint32Array(N_SLICE * N_FLIP);
-const SYM_TO_RAW = new Uint32Array(N_FS_SYM);
-const SELF_SYM = new Uint16Array(N_FS_SYM);
-const FS_MOVE = new Uint32Array(N_FS_SYM * 18);
-
-// Exact depth 0..9 + >=10 admissible Phase-1 pruning table (97.3% exact, builds in ~4.5s)
-const FST_PRUN = new Uint8Array(N_FS_SYM * N_TWIST).fill(10);
-
-const CP_MOVE = new Uint16Array(N_PERM8 * 10);
-const EP8_MOVE = new Uint16Array(N_PERM8 * 10);
-const SLICE2_MOVE = new Uint8Array(N_SLICE2 * 10);
-const CP_SLICE2_PRUN = new Uint8Array(N_PERM8 * N_SLICE2).fill(255);
-const EP8_SLICE2_PRUN = new Uint8Array(N_PERM8 * N_SLICE2).fill(255);
-
-const M_CP_FLAT = new Uint8Array(18 * 8);
-const M_EP_FLAT = new Uint8Array(18 * 12);
-for (let m = 0; m < 18; m++) {
-  M_CP_FLAT.set(MOVE_CUBIES[m].cp, m * 8);
-  M_EP_FLAT.set(MOVE_CUBIES[m].ep, m * 12);
-}
-
-function initTables(): void {
-  const c = makeIdentity();
-  for (let i = 0; i < N_TWIST; i++) {
-    setTwist(c, i);
-    for (let m = 0; m < 18; m++) TWIST_MOVE[i * 18 + m] = getTwist(mulCubie(c, MOVE_CUBIES[m]));
-    for (let s = 0; s < 16; s++) TWIST_CONJ[i * 16 + s] = getTwist(conjCube(c, s));
-  }
-  for (let s = 0; s < 16; s++) {
-    const sOff = s * N_TWIST * 18;
-    for (let i = 0; i < N_TWIST; i++) {
-      const iOff = i * 18;
-      for (let m = 0; m < 18; m++) TWIST_MC[sOff + iOff + m] = TWIST_CONJ[TWIST_MOVE[iOff + m] * 16 + s];
-    }
-  }
-  const cFl = makeIdentity();
-  for (let i = 0; i < N_FLIP; i++) {
-    setFlip(cFl, i);
-    for (let m = 0; m < 18; m++) FLIP_MOVE[i * 18 + m] = getFlip(mulCubie(cFl, MOVE_CUBIES[m]));
-    for (let s = 0; s < 16; s++) FLIP_CONJ[i * 16 + s] = getFlip(conjCube(cFl, s));
-  }
-  const SLICE_U4_MASK = new Uint16Array(N_SLICE);
-  const cSl = makeIdentity();
-  for (let i = 0; i < N_SLICE; i++) {
-    setSlice(cSl, i);
-    let mask = 0;
-    for (let e = 0; e < 11; e++) mask = (mask << 1) | (((cSl.ep[e] >= 8) ? 1 : 0) ^ ((e >= 8) ? 1 : 0));
-    SLICE_U4_MASK[i] = mask;
-    for (let m = 0; m < 18; m++) SLICE_MOVE[i * 18 + m] = getSlice(mulCubie(cSl, MOVE_CUBIES[m]));
-    for (let s = 0; s < 16; s++) SLICE_CONJ[i * 16 + s] = getSlice(conjCube(cSl, s));
-  }
-
-  // FlipSlice D4h symmetry classes (1,013,760 -> 64,430)
-  RAW_TO_SYM.fill(0xffffffff);
-  let clsCount = 0;
-  for (let sl = 0; sl < N_SLICE; sl++) {
-    for (let fl = 0; fl < N_FLIP; fl++) {
-      const raw = (sl << 11) | fl;
-      if (RAW_TO_SYM[raw] !== 0xffffffff) continue;
-      const cls = clsCount++;
-      SYM_TO_RAW[cls] = raw;
-      let ss = 0;
-      for (let s = 0; s < 16; s++) {
-        const sl2 = SLICE_CONJ[sl * 16 + s];
-        const fl2 = FLIP_CONJ[fl * 16 + s] ^ (((s >> 1) & 1) ? SLICE_U4_MASK[sl2] : 0);
-        const raw2 = (sl2 << 11) | fl2;
-        if (raw2 === raw) ss |= (1 << s);
-        if (RAW_TO_SYM[raw2] === 0xffffffff) RAW_TO_SYM[raw2] = (cls << 4) | SYM_INV[s];
-      }
-      SELF_SYM[cls] = ss;
-    }
-  }
-  for (let cls = 0; cls < N_FS_SYM; cls++) {
-    const raw = SYM_TO_RAW[cls];
-    const slBase = (raw >>> 11) * 18, flBase = (raw & 2047) * 18, base = cls * 18;
-    for (let m = 0; m < 18; m++) FS_MOVE[base + m] = RAW_TO_SYM[(SLICE_MOVE[slBase + m] << 11) | FLIP_MOVE[flBase + m]];
-  }
-
-  // Phase-1 BFS: Queue(0..6) + Forward(7..8) -> exact 0..9, remaining >=10
-  FST_PRUN[0] = 0;
-  let curQ = new Int32Array(1);
-  curQ[0] = 0;
-  let curLen = 1;
-  const nxtQ = new Int32Array(900000);
-
-  for (let depth = 0; depth <= 6; depth++) {
-    const nextDepth = depth + 1;
-    let nxtLen = 0;
-    for (let qi = 0; qi < curLen; qi++) {
-      const idx = curQ[qi];
-      const cls = (idx / N_TWIST) | 0;
-      const tw = idx - cls * N_TWIST;
-      const fsBase = cls * 18;
-      for (let m = 0; m < 18; m++) {
-        const p = FS_MOVE[fsBase + m];
-        const c2 = p >>> 4;
-        const tw2 = TWIST_MC[((p & 15) * N_TWIST + tw) * 18 + m];
-        const c2Base = c2 * N_TWIST;
-        const nIdx = c2Base + tw2;
-        if (FST_PRUN[nIdx] === 10) {
-          FST_PRUN[nIdx] = nextDepth;
-          if (depth < 6) nxtQ[nxtLen++] = nIdx;
-          const ss = SELF_SYM[c2];
-          if (ss !== 1) {
-            for (let k = 1; k < 16; k++) {
-              if ((ss & (1 << k)) !== 0) {
-                const sIdx = c2Base + TWIST_CONJ[tw2 * 16 + k];
-                if (FST_PRUN[sIdx] === 10) {
-                  FST_PRUN[sIdx] = nextDepth;
-                  if (depth < 6) nxtQ[nxtLen++] = sIdx;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    if (depth < 6) { curQ = nxtQ.slice(0, nxtLen); curLen = nxtLen; }
-  }
-
-  const nbCls = new Int32Array(18);
-  const nbSym = new Int32Array(18);
-  const nbRawCls = new Int32Array(18);
-
-  for (let depth = 7; depth <= 8; depth++) {
-    const nextDepth = depth + 1;
-    for (let cls = 0; cls < N_FS_SYM; cls++) {
-      const fsBase = cls * 18;
-      for (let m = 0; m < 18; m++) {
-        const p = FS_MOVE[fsBase + m];
-        const c2 = p >>> 4;
-        nbRawCls[m] = c2;
-        nbCls[m] = c2 * N_TWIST;
-        nbSym[m] = p & 15;
-      }
-      const rowBase = cls * N_TWIST;
-      for (let tw = 0; tw < N_TWIST; tw++) {
-        if (FST_PRUN[rowBase + tw] !== depth) continue;
-        for (let m = 0; m < 18; m++) {
-          const tw2 = TWIST_MC[(nbSym[m] * N_TWIST + tw) * 18 + m];
-          const nIdx = nbCls[m] + tw2;
-          if (FST_PRUN[nIdx] === 10) {
-            FST_PRUN[nIdx] = nextDepth;
-            const ss = SELF_SYM[nbRawCls[m]];
-            if (ss !== 1) {
-              for (let k = 1; k < 16; k++) {
-                if ((ss & (1 << k)) !== 0) {
-                  const sIdx = nbCls[m] + TWIST_CONJ[tw2 * 16 + k];
-                  if (FST_PRUN[sIdx] === 10) FST_PRUN[sIdx] = nextDepth;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Phase-2 move & pruning tables
-  const tmp = makeIdentity();
-  const out8 = new Uint8Array(8), out4 = new Uint8Array(4);
-  for (let i = 0; i < N_PERM8; i++) {
-    setPerm(tmp.cp, 0, 8, 0, i);
-    for (let j = 0; j < 10; j++) {
-      const mcp = MOVE_CUBIES[MOVES2[j]].cp;
-      for (let t = 0; t < 8; t++) out8[t] = tmp.cp[mcp[t]];
-      CP_MOVE[i * 10 + j] = getPerm8(out8);
-    }
-  }
-  for (let i = 0; i < N_PERM8; i++) {
-    setPerm(tmp.ep, 0, 8, 0, i);
-    for (let j = 0; j < 10; j++) {
-      const mep = MOVE_CUBIES[MOVES2[j]].ep;
-      for (let t = 0; t < 8; t++) out8[t] = tmp.ep[mep[t]];
-      EP8_MOVE[i * 10 + j] = getPerm8(out8);
-    }
-  }
-  for (let i = 0; i < N_SLICE2; i++) {
-    setPerm(tmp.ep, 8, 4, 8, i);
-    for (let j = 0; j < 10; j++) {
-      const mep = MOVE_CUBIES[MOVES2[j]].ep;
-      for (let t = 0; t < 4; t++) out4[t] = tmp.ep[mep[8 + t]];
-      SLICE2_MOVE[i * 10 + j] = getPerm4(out4, 0);
-    }
-  }
-
-  function buildP2Prun(prun: Uint8Array, pMove: Uint16Array): void {
-    const queue = new Int32Array(N_PERM8 * N_SLICE2);
-    let head = 0, tail = 0;
-    prun[0] = 0; queue[tail++] = 0;
-    while (head < tail) {
-      const cur = queue[head++];
-      const d = prun[cur] + 1;
-      const perm = (cur / N_SLICE2) | 0;
-      const sl2 = cur - perm * N_SLICE2;
-      const pBase = perm * 10, sBase = sl2 * 10;
-      for (let j = 0; j < 10; j++) {
-        const nxt = pMove[pBase + j] * N_SLICE2 + SLICE2_MOVE[sBase + j];
-        if (prun[nxt] === 255) { prun[nxt] = d; queue[tail++] = nxt; }
-      }
-    }
-  }
-  buildP2Prun(CP_SLICE2_PRUN, CP_MOVE);
-  buildP2Prun(EP8_SLICE2_PRUN, EP8_MOVE);
-}
-
-// ---------------------------------------------------------------------------
-// Adaptive 6-Axis Two-Phase Solver (Deterministic Node Budget)
-// ---------------------------------------------------------------------------
-
-interface ViewState { cube: Cubie; cls: number; sym: number; tw: number; rot: number; isInv: boolean; }
-
-function makeView(cube: Cubie, rot: number, isInv: boolean): ViewState {
-  const sl = getSlice(cube), fl = getFlip(cube), tw0 = getTwist(cube);
-  const packed = RAW_TO_SYM[(sl << 11) | fl];
-  const cls = packed >>> 4, sym = packed & 15;
-  return { cube, cls, sym, tw: TWIST_CONJ[tw0 * 16 + sym], rot, isInv };
-}
-
-function unmapSolution(moves: number[], rot: number, isInv: boolean): number[] {
-  const invRot = rot === 0 ? 0 : rot === 1 ? 32 : 16;
-  const out = new Array<number>(moves.length);
-  if (!isInv) for (let i = 0; i < moves.length; i++) out[i] = SYM_MOVE[invRot * 18 + moves[i]];
-  else for (let i = 0; i < moves.length; i++) out[i] = invMove(SYM_MOVE[invRot * 18 + moves[moves.length - 1 - i]]);
-  return out;
-}
-
-const SCR_CP_A = new Uint8Array(8), SCR_CP_B = new Uint8Array(8);
-const SCR_EP_A = new Uint8Array(12), SCR_EP_B = new Uint8Array(12);
-
-function solveCube(cube0: Cubie): number[] {
-  if (isSolved(cube0)) return [];
-  const cInv = invCubie(cube0);
-  const views: ViewState[] = [
-    makeView(cube0, 0, false), makeView(conjCube(cube0, 16), 1, false), makeView(conjCube(cube0, 32), 2, false),
-    makeView(cInv, 0, true), makeView(conjCube(cInv, 16), 1, true), makeView(conjCube(cInv, 32), 2, true),
-  ];
-
-  let best: number[] | null = null;
-  let bestLen = 23;
-  const path = new Int8Array(32);
-
-  let sliceNodes = 0, sliceCap = 0, sliceStop = false;
-  let p2Nodes = 0, p2Cap = 0, p2Stop = false;
-
-  function phase2(depth: number, togo: number, cp: number, ep8: number, sl2: number, last: number): boolean {
-    if (++p2Nodes > p2Cap) { p2Stop = true; return false; }
-    if (CP_SLICE2_PRUN[cp * N_SLICE2 + sl2] > togo) return false;
-    if (EP8_SLICE2_PRUN[ep8 * N_SLICE2 + sl2] > togo) return false;
-    if (togo === 0) return true;
-    const next = NEXT2[last];
-    const cpB = cp * 10, epB = ep8 * 10, slB = sl2 * 10;
-    for (let k = 0; k < next.length; k++) {
-      const j = next[k];
-      const m = MOVES2[j];
-      path[depth] = m;
-      if (phase2(depth + 1, togo - 1, CP_MOVE[cpB + j], EP8_MOVE[epB + j], SLICE2_MOVE[slB + j], (m / 3) | 0)) return true;
-      if (p2Stop) return false;
-    }
-    return false;
-  }
-
-  function enterPhase2(view: ViewState, d1: number, maxD2Cap: number): void {
-    const maxD2 = Math.min(maxD2Cap, bestLen - 1 - d1);
-    if (maxD2 < 0) return;
-
-    let cpA = SCR_CP_A, cpB = SCR_CP_B;
-    let epA = SCR_EP_A, epB = SCR_EP_B;
-    cpA.set(view.cube.cp);
-    epA.set(view.cube.ep);
-    for (let i = 0; i < d1; i++) {
-      const m = path[i];
-      const mOffC = m * 8, mOffE = m * 12;
-      for (let t = 0; t < 8; t++) cpB[t] = cpA[M_CP_FLAT[mOffC + t]];
-      for (let t = 0; t < 12; t++) epB[t] = epA[M_EP_FLAT[mOffE + t]];
-      let tmp = cpA; cpA = cpB; cpB = tmp;
-      tmp = epA; epA = epB; epB = tmp;
-    }
-
-    const sl2 = getPerm4(epA, 8);
-    const cp = getPerm8(cpA);
-    const hCp = CP_SLICE2_PRUN[cp * N_SLICE2 + sl2];
-    if (hCp > maxD2) return;
-    const ep8 = getPerm8(epA);
-    const hEp = EP8_SLICE2_PRUN[ep8 * N_SLICE2 + sl2];
-    if (hEp > maxD2) return;
-
-    const d2Min = hCp > hEp ? hCp : hEp;
-    const last = d1 === 0 ? 6 : (path[d1 - 1] / 3) | 0;
-    p2Nodes = 0;
-    p2Cap = best === null ? 60000 : (maxD2 <= 7 ? 1500 : (maxD2 <= 9 ? 3500 : 2000));
-    p2Stop = false;
-    for (let d2 = d2Min; d2 <= maxD2 && !p2Stop; d2++) {
-      if (phase2(d1, d2, cp, ep8, sl2, last)) {
-        const mapped = simplifyMoves(unmapSolution(Array.from(path.subarray(0, d1 + d2)), view.rot, view.isInv));
-        if (mapped.length < bestLen && isSolved(applyMoves(cube0, mapped))) {
-          best = mapped;
-          bestLen = mapped.length;
-        }
-        break;
-      }
-    }
-    sliceNodes += p2Nodes;
-  }
-
-  function phase1(view: ViewState, depth: number, togo: number, cls: number, sym: number, tw: number, last: number, maxD2Cap: number): void {
-    if (++sliceNodes > sliceCap) { sliceStop = true; return; }
-    if (togo === 0) {
-      if (cls === 0 && tw === 0 && (depth === 0 || IS_P2_MOVE[path[depth - 1]] === 0)) {
-        enterPhase2(view, depth, maxD2Cap);
-      }
-      return;
-    }
-    const next = NEXT1[last];
-    const fsBase = cls * 18;
-    const symBase = sym * 18;
-    const rem = togo - 1;
-    for (let k = 0; k < next.length; k++) {
-      const m = next[k];
-      const mp = SYM_MOVE[symBase + m];
-      const packed = FS_MOVE[fsBase + mp];
-      const cls2 = packed >>> 4;
-      const sStep = packed & 15;
-      const tw2 = TWIST_MC[(sStep * N_TWIST + tw) * 18 + mp];
-      if (FST_PRUN[cls2 * N_TWIST + tw2] > rem) continue;
-      path[depth] = m;
-      phase1(view, depth + 1, rem, cls2, SYM_MULT[sStep * 16 + sym], tw2, (m / 3) | 0, maxD2Cap);
-      if (sliceStop || depth + 1 >= bestLen) return;
-    }
-  }
-
-  // Stage 1: Fast guaranteed valid initial solution
-  for (let d1 = 0; d1 <= 12 && best === null; d1++) {
-    for (let vi = 0; vi < 6 && best === null; vi++) {
-      const v = views[vi];
-      if (FST_PRUN[v.cls * N_TWIST + v.tw] > d1) continue;
-      sliceNodes = 0; sliceCap = 120000; sliceStop = false;
-      phase1(v, 0, d1, v.cls, v.sym, v.tw, 6, 14);
-    }
-  }
-
-  // Stage 2: Deep adaptive 6-axis sweep across d1 = 0..13!
-  // Cubes still >= 18 get a 2.5x deterministic budget boost; cubes already <= 16 stay lean!
-  const baseCaps = [5000, 5000, 5000, 5000, 5000, 5000, 15000, 80000, 260000, 550000, 850000, 1000000, 950000, 700000];
-  for (let d1 = 0; d1 <= 13 && bestLen > 14; d1++) {
-    const maxD2Cap = Math.min(10, bestLen - 1 - d1);
-    if (maxD2Cap < 0) break;
-    const mult = bestLen >= 18 ? 2.5 : (bestLen === 17 ? 1.3 : 0.7);
-    const cap = Math.floor(baseCaps[d1] * mult);
-    for (let vi = 0; vi < 6 && bestLen > 14; vi++) {
-      const v = views[vi];
-      if (FST_PRUN[v.cls * N_TWIST + v.tw] > d1) continue;
-      sliceNodes = 0; sliceCap = cap; sliceStop = false;
-      phase1(v, 0, d1, v.cls, v.sym, v.tw, 6, maxD2Cap);
-    }
-  }
-
-  return best ?? [];
-}
-
-// ---------------------------------------------------------------------------
-// Entrypoint
-// ---------------------------------------------------------------------------
-
-const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-initTables();
-
-for (const id of readdirSync(I).sort()) {
-  const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-  const cube = fromFacelets(facelets);
-  const moves = solveCube(cube);
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
-}
+for(let j of jobs)M(J(O,j.id),{recursive:!0}),W(J(O,j.id,'solution.txt'),j.b.map(mN).join(' ')+'\n');
