@@ -54,14 +54,14 @@ for(cl=0;cl<K;cl++){let rw=S2[cl],sB=(rw>>>11)*18,fB=(rw&2047)*18,b=cl*18;for(m=
 FT[0]=0;let q=i32(1),qL=1,nq=i32(9e5);
 for(d=0;d<7;d++){let nd=d+1,nL=0;for(i=0;i<qL;i++){let ix=q[i],fB=(cl=ix/T|0)*18;tw=ix-cl*T;for(m=0;m<18;m++){let p=FS[fB+m],x=p>>>4,t2=TMC[((p&15)*T+tw)*18+m],cB=x*T,ni=cB+t2;if(FT[ni]==10){FT[ni]=nd;if(d<6)nq[nL++]=ni;let ss=SS[x];if(ss-1)for(k=1;k<16;k++)if(ss&1<<k){let si=cB+TC[t2*16+k];if(FT[si]==10){FT[si]=nd;if(d<6)nq[nL++]=si}}}}}if(d<6)q=nq.slice(0,nL),qL=nL}
 let nC=i32(18),nS=i32(18),nR=i32(18);
-for(d=7;d<9;d++){let nd=d+1;for(cl=0;cl<K;cl++){let fB=cl*18,rB=cl*T;for(m=0;m<18;m++){let p=FS[fB+m];nR[m]=p>>>4;nC[m]=nR[m]*T;nS[m]=p&15}for(tw=0;tw<T;tw++)if(FT[rB+tw]==d)for(m=0;m<18;m++){let t2=TMC[(nS[m]*T+tw)*18+m],ni=nC[m]+t2;if(FT[ni]==10){FT[ni]=nd;let ss=SS[nR[m]];if(ss-1)for(k=1;k<16;k++)if(ss&1<<k){let si=nC[m]+TC[t2*16+k];if(FT[si]==10)FT[si]=nd}}}}}
+for(cl=0;cl<K;cl++){let fB=cl*18,rB=cl*T;for(m=0;m<18;m++){let p=FS[fB+m];nR[m]=p>>>4;nC[m]=nR[m]*T;nS[m]=p&15}for(tw=0;tw<T;tw++)if(FT[rB+tw]==7)for(m=0;m<18;m++){let t2=TMC[(nS[m]*T+tw)*18+m],ni=nC[m]+t2;if(FT[ni]==10){FT[ni]=8;let ss=SS[nR[m]];if(ss-1)for(k=1;k<16;k++)if(ss&1<<k){let si=nC[m]+TC[t2*16+k];if(FT[si]==10)FT[si]=8}}}}for(cl=0;cl<K;cl++){let fB=cl*18,rB=cl*T;for(m=0;m<18;m++){let p=FS[fB+m];nC[m]=(p>>>4)*T;nS[m]=p&15}for(tw=0;tw<T;tw++)if(FT[rB+tw]==10)for(m=0;m<18;m++)if(FT[nC[m]+TMC[(nS[m]*T+tw)*18+m]]==8){FT[rB+tw]=9;break}}
 let tm=mk(),o8=u8(8),o4=u8(4),j,t;
 for(i=0;i<P;i++){sP(tm[0],0,8,0,i);for(j=0;j<10;j++){let mc=MC[M2[j]][0];for(t=0;t<8;t++)o8[t]=tm[0][mc[t]];CM[i*10+j]=gP(o8,0,8)}sP(tm[2],0,8,0,i);for(j=0;j<10;j++){let me=MC[M2[j]][2];for(t=0;t<8;t++)o8[t]=tm[2][me[t]];EM[i*10+j]=gP(o8,0,8)}}
 for(i=0;i<Z;i++){sP(tm[2],8,4,8,i);for(j=0;j<10;j++){let me=MC[M2[j]][2];for(t=0;t<4;t++)o4[t]=tm[2][me[8+t]];S2M[i*10+j]=gP(o4,0,4)}}
 let bP=(pr,pm)=>{let qu=i32(P*Z),hd=0,tl=1;pr[0]=0;while(hd<tl){let cu=qu[hd++],d=pr[cu]+1,pe=cu/Z|0,s2=cu-pe*Z,pB=pe*10,sB=s2*10;for(j=0;j<10;j++){let nx=pm[pB+j]*Z+S2M[sB+j];if(pr[nx]==255)pr[nx]=d,qu[tl++]=nx}}};
 bP(CP,CM);bP(EP,EM);
 }
-const mkV=(c,r,i,tl=[])=>{let p=R2[gS(c)<<11|gF(c)],k=p>>>4,s=p&15,t=TC[gT(c)*16+s];return[c,k,s,t,r,i,tl,FT[k*T+t]]};
+const mkV=(c,r,i,tl=[],g=0)=>{let p=R2[gS(c)<<11|gF(c)],k=p>>>4,s=p&15,t=TC[gT(c)*16+s];return[c,k,s,t,r,i,tl,FT[k*T+t],g]};
 const unm=(ms,r,iv)=>{let ir=r==0?0:r==1?32:16,n=ms.length,o=Array(n),i=0;for(;i<n;i++)o[i]=iv?iM(SMV[ir*18+ms[n-1-i]]):SMV[ir*18+ms[i]];return o};
 const R1=SMV.subarray(288,306),R2M=SMV.subarray(576,594),PA=new Int8Array(32),CA=u8(8),CB=u8(8),EA=u8(12),EB=u8(12);
 let sN=0,sC=0,sS2=0,p2N=0,p2C=0,p2S=0;
@@ -84,7 +84,7 @@ p2N=0;p2C=J.l>22?6e4:mD<8?1500:2500;p2S=0;
 for(;d2<=mD&&!p2S;d2++)if(p2(d1,d2,cp,ep,s2,ls)){let rw=[...PA.subarray(0,d1+d2),...v[6]],mp=smp(unm(rw,v[4],v[5]));if(mp.length<J.l&&iS(aM(J.c,mp)))J.b=mp,J.l=mp.length;break}
 sN+=p2N;
 }
-function p1F(J,v,d,tg,cl,sy,tw,ls,mC,sb=0){
+function p1F(J,v,d,tg,cl,sy,tw,ls,mC,sb){
 if(++sN>sC||J.l<=sb){sS2=1;return}
 if(!tg){if(!cl&&!tw&&(!d||!IP2[PA[d-1]]))eP2(J,v,d,mC);return}
 let nx=N1[ls],fB=cl*18,sB=sy*18,rm=tg-1,ex=v[6].length,k=0;
@@ -101,21 +101,21 @@ function sA(J){
 if(iS(J.c)){J.b=[];J.l=0;return}
 let ci=ivC(J.c),bc=[[J.c,0,0],[cj(J.c,16),1,0],[cj(J.c,32),2,0],[ci,0,1],[cj(ci,16),1,1],[cj(ci,32),2,1]],d1,vi,qi,qt=[];
 J.v=bc.map(([c,r,i])=>mkV(c,r,i));
-for(d1=0;d1<13&&J.l>22;d1++)for(vi=0;vi<6&&J.l>22;vi++){let v=J.v[vi];if(v[7]<=d1)sN=0,sC=12e4,sS2=0,p1F(J,v,0,d1,v[1],v[2],v[3],6,14)}
+for(d1=0;d1<13&&J.l>22;d1++)for(vi=0;vi<6&&J.l>22;vi++){let v=J.v[vi];if(v[7]<=d1)sN=0,sC=12e4,sS2=0,p1F(J,v,0,d1,v[1],v[2],v[3],6,14,0)}
 for(let[c,iv]of[[J.c,0],[ci,1]])for(let q of Q12){let qc=ml(MC[q],c),qf=q/3|0,vs=[mkV(qc,0,iv,[q]),mkV(cj(qc,16),1,iv,[SMV[288+q]]),mkV(cj(qc,32),2,iv,[SMV[576+q]])];for(let r=0;r<3;r++)if(qf%3-r)qt.push([vs[r],vs[(r+1)%3],vs[(r+2)%3]])}
 J.q=qt.sort((a,b)=>a[0][7]-b[0][7]);
 let bC=[3e3,3e3,3e3,3e3,3e3,3e3,1e4,4e4,1e5,2e5,28e4,32e4,24e4],qC=[2e3,2e3,2e3,2e3,2e3,2e3,6e3,14e3,32e3,65e3,85e3,75e3,0];
 for(d1=0;d1<13&&J.l>14;d1++){
 let k=J.l>17?1:J.l==17?.6:.28,bc1=bC[d1]*k|0,mB=mn(10,J.l-1-d1),qc1=qC[d1]*k|0,mQ=mn(9,J.l-2-d1);
-if(mB>=0&&bc1)for(vi=0;vi<6&&J.l>14;vi++){let v=J.v[vi];if(v[7]<=d1)sN=0,sC=bc1,sS2=0,p1F(J,v,0,d1,v[1],v[2],v[3],6,mB)}
-if(mQ>=0&&qc1)for(qi=0;qi<qt.length&&J.l>14;qi++){let v=qt[qi][0];if(v[7]>d1)break;sN=0;sC=qc1;sS2=0;p1F(J,v,0,d1,v[1],v[2],v[3],6,mQ)}
+if(mB>=0&&bc1)for(vi=0;vi<6&&J.l>14;vi++){let v=J.v[vi];if(v[7]<=d1)sN=0,sC=bc1,sS2=0,p1F(J,v,0,d1,v[1],v[2],v[3],6,mB,0)}
+if(mQ>=0&&qc1)for(qi=0;qi<qt.length&&J.l>14;qi++){let v=qt[qi][0];if(v[7]>d1)break;sN=0;sC=qc1;sS2=0;p1F(J,v,0,d1,v[1],v[2],v[3],6,mQ,0)}
 }
 }
 function g2T(J){
 if(J.t2)return J.t2;
 let vs=[];
-for(let v of J.v)for(let m2=0;m2<18;m2++){let c2=ml(MC[m2],v[0]),f2=m2/3|0,g=IP2[m2]?0:1;for(let q of QM){let fq=q/3|0;if(fq!=f2&&fq!=f2-3){let n=mkV(ml(MC[q],c2),v[4],v[5],[q,m2]);n.push(g);vs.push(n)}}}
-return J.t2=vs.sort((a,b)=>a[7]-b[7]||a[8]-b[8]);
+for(let v of J.v)for(let m2 of M2){let c2=ml(MC[m2],v[0]),f2=m2/3|0;for(let q of QM){let fq=q/3|0;if(fq!=f2&&fq!=f2-3)vs.push(mkV(ml(MC[q],c2),v[4],v[5],[q,m2],0))}}
+return J.t2=vs.sort((a,b)=>a[7]-b[7]);
 }
 function sB(J,md,tg,ds,vC,mJ){
 let sp=0,d1,vi,qi;
@@ -129,8 +129,8 @@ return sp;
 const I=process.env.MAKEFUN_INPUT_DIR??'/input',O=process.env.MAKEFUN_OUTPUT_DIR??'/output';
 const jobs=D(I).sort().map((id,ix)=>({id,ix,c:fF(R(J(I,id,'cube.txt'),'utf8').trim()),v:[],q:[],t2:0,b:[],l:23}));
 for(let j of jobs)sA(j);
-let pool=46e6;
-for(let[m,tg,mb,ds,vc,mj]of[[0,18,19,[13],35e4,18e5],[1,18,19,[12],6e4,15e5],[2,18,19,[7,8,9,10,11],25e3,2e6],[0,18,19,[14],45e4,22e5],[0,17,18,[13],4e5,18e5],[1,17,18,[12],6e4,14e5],[2,17,18,[7,8,9,10,11],25e3,22e5],[0,17,18,[14],5e5,24e5],[0,17,18,[15],16e5,55e5],[2,17,18,[12],7e4,85e5],[1,17,18,[13],1e5,24e5],[2,18,19,[12],7e4,5e6],[1,18,19,[13],12e4,28e5],[0,18,19,[14,15],1e6,45e5],[0,17,18,[16,17],12e5,5e6],[0,16,17,[13,14,15],6e5,32e5],[2,16,17,[7,8,9,10,11],3e4,25e5],[1,16,17,[12,13],1e5,22e5],[0,15,16,[13,14,15],4e5,22e5]]){
+let pool=26e6;
+for(let[m,tg,mb,ds,vc,mj]of[[0,18,19,[13],35e4,16e5],[1,18,19,[12],55e3,11e5],[2,18,19,[7,8,9,10,11],25e3,12e5],[0,18,19,[14],4e5,16e5],[0,17,18,[13],35e4,12e5],[0,17,18,[15],16e5,35e5],[2,17,18,[12],7e4,55e5],[1,17,18,[12],5e4,1e6],[0,17,18,[14],35e4,14e5],[2,17,18,[7,8,9,10,11],25e3,12e5],[1,17,18,[13],9e4,18e5],[2,18,19,[12],65e3,35e5],[0,18,19,[14,15],9e5,35e5],[0,17,18,[16,17],1e6,35e5],[0,16,17,[13,14,15],4e5,16e5]]){
 if(pool<=0)break;
 for(let j of jobs.filter(x=>x.l>=mb).sort((a,b)=>b.l-a.l||a.ix-b.ix))if(pool>0&&j.l>tg)pool-=sB(j,m,tg,ds,vc,mn(mj,pool));
 }
